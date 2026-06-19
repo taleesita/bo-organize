@@ -1054,10 +1054,17 @@ function App() {
     return result;
   }, [containers, locationFilter, searchResults]);
 
-  // Get unique locations in use
+  // Get unique locations in use (for filter pills)
   const usedLocations = useMemo(() => {
     const locs = new Set(containers.map(c => c.location));
     return LOCATIONS.filter(l => locs.has(l));
+  }, [containers]);
+
+  // All known locations = defaults + any custom ones from existing containers
+  const allLocations = useMemo(() => {
+    const set = new Set(LOCATIONS);
+    containers.forEach(c => { if (c.location) set.add(c.location); });
+    return [...set];
   }, [containers]);
 
   // Toggle expand
@@ -1179,6 +1186,7 @@ function App() {
       {(showAddModal || editContainer) && (
         <ContainerModal
           container={editContainer}
+          allLocations={allLocations}
           onClose={() => { setShowAddModal(false); setEditContainer(null); }}
           onSave={async (data) => {
             if (editContainer) {
@@ -1300,21 +1308,26 @@ function ContainerCard({ container, matchedItems, onAddItem, onRemoveItem, onMov
 }
 
 // ── Container Modal (Add/Edit) ──
-function ContainerModal({ container, onClose, onSave }) {
+function ContainerModal({ container, allLocations, onClose, onSave }) {
+  const ADD_NEW = "__add_new__";
   const [type, setType] = useState(container?.type || "Box");
-  const [location, setLocation] = useState(container?.location || LOCATIONS[0]);
-  const [customLocation, setCustomLocation] = useState("");
-  const [useCustom, setUseCustom] = useState(false);
+  const initialLoc = container?.location || (allLocations.length ? allLocations[0] : LOCATIONS[0]);
+  const [location, setLocation] = useState(
+    allLocations.includes(initialLoc) ? initialLoc : ADD_NEW
+  );
+  const [customLocation, setCustomLocation] = useState(
+    allLocations.includes(initialLoc) ? "" : initialLoc
+  );
   const [items, setItems] = useState([]);
   const [newItem, setNewItem] = useState("");
   const itemInputRef = useRef(null);
+  const customLocRef = useRef(null);
 
   useEffect(() => {
-    if (container && !LOCATIONS.includes(container.location)) {
-      setUseCustom(true);
-      setCustomLocation(container.location);
+    if (location === ADD_NEW) {
+      setTimeout(() => customLocRef.current?.focus(), 50);
     }
-  }, [container]);
+  }, [location]);
 
   const handleAddItem = () => {
     const trimmed = newItem.trim();
@@ -1329,7 +1342,7 @@ function ContainerModal({ container, onClose, onSave }) {
   };
 
   const handleSave = () => {
-    const loc = useCustom ? customLocation.trim() : location;
+    const loc = location === ADD_NEW ? customLocation.trim() : location;
     if (!loc) return;
     onSave({ type, location: loc, items });
   };
@@ -1350,22 +1363,20 @@ function ContainerModal({ container, onClose, onSave }) {
           </div>
           <div className="form-group">
             <label className="form-label">Location</label>
-            {!useCustom ? (
-              <select className="form-select" value={location} onChange={e => setLocation(e.target.value)}>
-                {LOCATIONS.map(l => <option key={l} value={l}>{l}</option>)}
-              </select>
-            ) : (
-              <input className="form-input" value={customLocation} onChange={e => setCustomLocation(e.target.value)} placeholder="Custom location..." />
+            <select className="form-select" value={location} onChange={e => setLocation(e.target.value)}>
+              {allLocations.map(l => <option key={l} value={l}>{l}</option>)}
+              <option value={ADD_NEW}>+ Add new spot...</option>
+            </select>
+            {location === ADD_NEW && (
+              <input
+                ref={customLocRef}
+                className="form-input"
+                style={{marginTop:'8px'}}
+                value={customLocation}
+                onChange={e => setCustomLocation(e.target.value)}
+                placeholder="e.g. Hallway Shelf, Under Bed..."
+              />
             )}
-            <button
-              onClick={() => setUseCustom(!useCustom)}
-              style={{
-                background:'none', border:'none', color:'var(--primary)', fontSize:'0.8rem',
-                cursor:'pointer', marginTop:'6px', fontWeight:500
-              }}
-            >
-              {useCustom ? "Choose from list" : "Add custom location"}
-            </button>
           </div>
 
           {/* Items section — only for new containers */}
