@@ -964,8 +964,8 @@ function App() {
 
   const copyLabel = (container) => {
     const lines = [];
-    if (container.number != null) lines.push(`#${container.number}`);
-    lines.push(container.type, container.location, "", ...container.items);
+    if (container.number != null) lines.push(String(container.number));
+    lines.push("", ...container.items);
     navigator.clipboard.writeText(lines.join("\n"));
     showToast("Label copied to clipboard");
   };
