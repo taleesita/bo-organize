@@ -772,6 +772,9 @@ const CopyIcon = () => (
 const EditIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
 );
+const SplitIcon = () => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><circle cx="18" cy="18" r="3"/><circle cx="18" cy="6" r="3"/><circle cx="6" cy="12" r="3"/><path d="M8.59 13.51l6.83 3.98"/><path d="M8.59 10.49l6.83-3.98"/></svg>
+);
 const PlusIcon = () => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
 );
@@ -804,6 +807,7 @@ function App() {
   const [showAddModal, setShowAddModal] = useState(false);
   const [editContainer, setEditContainer] = useState(null);
   const [moveItem, setMoveItem] = useState(null); // { item, fromContainerId }
+  const [splitContainer, setSplitContainer] = useState(null); // container to split
 
   const dbRef = useRef(null);
   const unsubRef = useRef(null);
@@ -960,6 +964,55 @@ function App() {
     await batch.commit();
     showToast(`Moved to #${to.number}`);
     setMoveItem(null);
+  };
+
+  const moveItemToNewContainer = async (item, fromContainerId, newContainerData) => {
+    const from = containers.find(c => c.id === fromContainerId);
+    if (!from) return;
+    const db = dbRef.current;
+    const isUncontained = newContainerData.type === "Uncontained";
+    const batch = db.batch();
+    batch.update(db.collection("containers").doc(fromContainerId), {
+      items: from.items.filter(i => i !== item),
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    const newRef = db.collection("containers").doc();
+    batch.set(newRef, {
+      number: isUncontained ? null : getNextNumber(),
+      type: newContainerData.type,
+      location: newContainerData.location,
+      items: [item],
+      createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    await batch.commit();
+    showToast("Moved to new container");
+    setMoveItem(null);
+  };
+
+  const splitContainerItems = async (containerId, selectedItems, newContainerData) => {
+    const original = containers.find(c => c.id === containerId);
+    if (!original) return;
+    const db = dbRef.current;
+    const isUncontained = newContainerData.type === "Uncontained";
+    const remaining = original.items.filter(i => !selectedItems.includes(i));
+    const batch = db.batch();
+    batch.update(db.collection("containers").doc(containerId), {
+      items: remaining,
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    const newRef = db.collection("containers").doc();
+    batch.set(newRef, {
+      number: isUncontained ? null : getNextNumber(),
+      type: newContainerData.type,
+      location: newContainerData.location,
+      items: selectedItems,
+      createdAt: firebase.firestore.FieldValue.serverTimestamp(),
+      updatedAt: firebase.firestore.FieldValue.serverTimestamp()
+    });
+    await batch.commit();
+    showToast("Container split");
+    setSplitContainer(null);
   };
 
   const copyLabel = (container) => {
@@ -1172,6 +1225,7 @@ function App() {
               onCopyLabel={() => copyLabel(c)}
               onEdit={() => setEditContainer(c)}
               onDelete={() => deleteContainer(c.id)}
+              onSplit={() => setSplitContainer(c)}
             />
           ))
         )}
@@ -1207,8 +1261,22 @@ function App() {
           item={moveItem.item}
           fromContainerId={moveItem.fromContainerId}
           containers={containers}
+          allLocations={allLocations}
           onMove={(toId) => moveItemToContainer(moveItem.item, moveItem.fromContainerId, toId)}
+          onMoveToNew={(data) => moveItemToNewContainer(moveItem.item, moveItem.fromContainerId, data)}
           onClose={() => setMoveItem(null)}
+        />
+      )}
+
+      {/* Split modal */}
+      {splitContainer && (
+        <SplitModal
+          container={splitContainer}
+          allLocations={allLocations}
+          onSplit={(selectedItems, newContainerData) =>
+            splitContainerItems(splitContainer.id, selectedItems, newContainerData)
+          }
+          onClose={() => setSplitContainer(null)}
         />
       )}
 
@@ -1236,7 +1304,7 @@ function typeEmoji(type) {
 }
 
 // ── Container Card — always expanded tile ──
-function ContainerCard({ container, matchedItems, onAddItem, onRemoveItem, onMoveItem, onCopyLabel, onEdit, onDelete }) {
+function ContainerCard({ container, matchedItems, onAddItem, onRemoveItem, onMoveItem, onCopyLabel, onEdit, onDelete, onSplit }) {
   const [newItem, setNewItem] = useState("");
   const isHighlighted = matchedItems && matchedItems.size > 0;
 
@@ -1298,6 +1366,11 @@ function ContainerCard({ container, matchedItems, onAddItem, onRemoveItem, onMov
           <button className="action-btn" onClick={onCopyLabel}>
             <CopyIcon /> Copy Label
           </button>
+          {container.items.length >= 2 && (
+            <button className="action-btn" onClick={onSplit}>
+              <SplitIcon /> Split
+            </button>
+          )}
           <button className="action-btn danger" onClick={onDelete}>
             <TrashIcon /> Delete
           </button>
@@ -1437,9 +1510,14 @@ function ContainerModal({ container, allLocations, onClose, onSave }) {
 }
 
 // ── Move Modal ──
-function MoveModal({ item, fromContainerId, containers, onMove, onClose }) {
+function MoveModal({ item, fromContainerId, containers, allLocations, onMove, onMoveToNew, onClose }) {
   const targets = containers.filter(c => c.id !== fromContainerId);
   const [search, setSearch] = useState("");
+  const [showNewForm, setShowNewForm] = useState(false);
+  const ADD_NEW = "__add_new__";
+  const [newType, setNewType] = useState("Box");
+  const [newLocation, setNewLocation] = useState(allLocations[0] || LOCATIONS[0]);
+  const [customLocation, setCustomLocation] = useState("");
 
   const filtered = useMemo(() => {
     if (!search.trim()) return targets;
@@ -1451,6 +1529,12 @@ function MoveModal({ item, fromContainerId, containers, onMove, onClose }) {
     return f.search(search).map(r => r.item);
   }, [targets, search]);
 
+  const handleNewSave = () => {
+    const loc = newLocation === ADD_NEW ? customLocation.trim() : newLocation;
+    if (!loc) return;
+    onMoveToNew({ type: newType, location: loc });
+  };
+
   return (
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal" onClick={e => e.stopPropagation()}>
@@ -1459,33 +1543,162 @@ function MoveModal({ item, fromContainerId, containers, onMove, onClose }) {
           <button className="modal-close" onClick={onClose}>&times;</button>
         </div>
         <div className="modal-body">
-          <div className="form-group">
-            <input
-              className="form-input"
-              placeholder="Search containers..."
-              value={search}
-              onChange={e => setSearch(e.target.value)}
-            />
-          </div>
-          <ul className="move-target-list">
-            {filtered.map(c => (
-              <li key={c.id} className="move-target-item" onClick={() => onMove(c.id)}>
-                <div className="move-target-number">{c.number}</div>
-                <div className="move-target-info">
-                  <div className="move-target-loc">{c.location}</div>
-                  <div className="move-target-type">{c.type}</div>
-                  <div className="move-target-items">
-                    {c.items.length > 0 ? c.items.join(", ") : "(empty)"}
+          {!showNewForm ? (
+            <>
+              <div className="form-group">
+                <input
+                  className="form-input"
+                  placeholder="Search containers..."
+                  value={search}
+                  onChange={e => setSearch(e.target.value)}
+                />
+              </div>
+              <ul className="move-target-list">
+                <li className="move-target-item move-target-new" onClick={() => setShowNewForm(true)}>
+                  <div className="move-target-number" style={{background:'var(--primary)', color:'white', fontSize:'1.2rem'}}>+</div>
+                  <div className="move-target-info">
+                    <div className="move-target-loc" style={{fontWeight:600, color:'var(--primary)'}}>New Container</div>
+                    <div className="move-target-type">Create a new container for this item</div>
                   </div>
+                </li>
+                {filtered.map(c => (
+                  <li key={c.id} className="move-target-item" onClick={() => onMove(c.id)}>
+                    <div className="move-target-number">{c.number}</div>
+                    <div className="move-target-info">
+                      <div className="move-target-loc">{c.location}</div>
+                      <div className="move-target-type">{c.type}</div>
+                      <div className="move-target-items">
+                        {c.items.length > 0 ? c.items.join(", ") : "(empty)"}
+                      </div>
+                    </div>
+                  </li>
+                ))}
+                {filtered.length === 0 && (
+                  <div style={{padding:'20px', textAlign:'center', color:'var(--text-light)', fontSize:'0.9rem'}}>
+                    No containers found
+                  </div>
+                )}
+              </ul>
+            </>
+          ) : (
+            <>
+              <p style={{fontSize:'0.85rem', color:'var(--text-light)', marginBottom:'12px'}}>
+                Create a new container and move "{item}" into it:
+              </p>
+              <div className="form-group">
+                <label className="form-label">Container Type</label>
+                <select className="form-select" value={newType} onChange={e => setNewType(e.target.value)}>
+                  {CONTAINER_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Location</label>
+                <select className="form-select" value={newLocation} onChange={e => setNewLocation(e.target.value)}>
+                  {allLocations.map(l => <option key={l} value={l}>{l}</option>)}
+                  <option value={ADD_NEW}>+ Add new spot...</option>
+                </select>
+                {newLocation === ADD_NEW && (
+                  <input className="form-input" style={{marginTop:'8px'}} value={customLocation}
+                    onChange={e => setCustomLocation(e.target.value)} placeholder="e.g. Hallway Shelf, Under Bed..." />
+                )}
+              </div>
+              <div style={{display:'flex', gap:'8px'}}>
+                <button className="form-submit" style={{flex:1}} onClick={handleNewSave}>Move to New Container</button>
+                <button className="form-submit" style={{flex:0, background:'var(--bg)', color:'var(--text)', border:'1px solid var(--border)'}} onClick={() => setShowNewForm(false)}>Back</button>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ── Split Modal ──
+function SplitModal({ container, allLocations, onSplit, onClose }) {
+  const ADD_NEW = "__add_new__";
+  const [selected, setSelected] = useState(new Set());
+  const [type, setType] = useState(container.type);
+  const [location, setLocation] = useState(container.location);
+  const [customLocation, setCustomLocation] = useState("");
+
+  const toggle = (item) => {
+    setSelected(prev => {
+      const next = new Set(prev);
+      next.has(item) ? next.delete(item) : next.add(item);
+      return next;
+    });
+  };
+
+  const handleSplit = () => {
+    if (selected.size === 0) return;
+    const loc = location === ADD_NEW ? customLocation.trim() : location;
+    if (!loc) return;
+    onSplit([...selected], { type, location: loc });
+  };
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal" onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <h2>Split #{container.number || "—"}</h2>
+          <button className="modal-close" onClick={onClose}>&times;</button>
+        </div>
+        <div className="modal-body">
+          <p style={{fontSize:'0.85rem', color:'var(--text-light)', marginBottom:'12px'}}>
+            Select items to move to a new container:
+          </p>
+          <ul style={{listStyle:'none', marginBottom:'16px', maxHeight:'240px', overflow:'auto'}}>
+            {container.items.map((item, idx) => (
+              <li key={idx} onClick={() => toggle(item)} style={{
+                display:'flex', alignItems:'center', gap:'10px',
+                padding:'10px 12px', background: selected.has(item) ? 'var(--primary-light, #e8f4fd)' : 'var(--bg)',
+                borderRadius:'8px', marginBottom:'4px', cursor:'pointer',
+                border: selected.has(item) ? '2px solid var(--primary)' : '2px solid transparent',
+                transition:'all 0.15s'
+              }}>
+                <div style={{
+                  width:'22px', height:'22px', borderRadius:'6px', flexShrink:0,
+                  border: selected.has(item) ? 'none' : '2px solid var(--border)',
+                  background: selected.has(item) ? 'var(--primary)' : 'white',
+                  display:'flex', alignItems:'center', justifyContent:'center', color:'white', fontSize:'14px'
+                }}>
+                  {selected.has(item) && '✓'}
                 </div>
+                <span style={{fontSize:'0.9rem'}}>{item}</span>
               </li>
             ))}
-            {filtered.length === 0 && (
-              <div style={{padding:'20px', textAlign:'center', color:'var(--text-light)', fontSize:'0.9rem'}}>
-                No containers found
-              </div>
-            )}
           </ul>
+
+          {selected.size > 0 && (
+            <>
+              <div style={{fontSize:'0.8rem', color:'var(--primary)', fontWeight:600, marginBottom:'10px'}}>
+                {selected.size} item{selected.size !== 1 ? 's' : ''} selected → new container:
+              </div>
+              <div className="form-group">
+                <label className="form-label">Container Type</label>
+                <select className="form-select" value={type} onChange={e => setType(e.target.value)}>
+                  {CONTAINER_TYPES.map(t => <option key={t} value={t}>{t}</option>)}
+                </select>
+              </div>
+              <div className="form-group">
+                <label className="form-label">Location</label>
+                <select className="form-select" value={location} onChange={e => setLocation(e.target.value)}>
+                  {allLocations.map(l => <option key={l} value={l}>{l}</option>)}
+                  <option value={ADD_NEW}>+ Add new spot...</option>
+                </select>
+                {location === ADD_NEW && (
+                  <input className="form-input" style={{marginTop:'8px'}} value={customLocation}
+                    onChange={e => setCustomLocation(e.target.value)} placeholder="e.g. Hallway Shelf, Under Bed..." />
+                )}
+              </div>
+            </>
+          )}
+
+          <button className="form-submit" onClick={handleSplit} disabled={selected.size === 0}
+            style={{opacity: selected.size === 0 ? 0.5 : 1}}>
+            Split {selected.size > 0 ? `${selected.size} Item${selected.size !== 1 ? 's' : ''} to New Container` : '— Select Items Above'}
+          </button>
         </div>
       </div>
     </div>
